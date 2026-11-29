@@ -65,6 +65,8 @@ This server provides the following basic drawing tools:
 "draw_hatch": Draw a hatch in CAD
 "save_drawing": Save the current drawing
 "add_dimension": Add a linear dimension in CAD
+"move_object": Move a CAD object by handle or move block references by effective block name
+"list_objects": List objects in model space, paper space, or both, optionally filtered by type, layer, or block name
 "process_command": Process a natural language command and convert it to a CAD operation
 
 </cad-mcp>
@@ -74,7 +76,6 @@ Start the demonstration in a friendly way, for example: "Hi! Today I will show y
 
 # To be implemented later
 # "erase_entity": Delete the specified entity
-# "move_entity": Move the specified entity
 # "rotate_entity": Rotate the specified entity
 # "scale_entity": Scale the specified entity
 
@@ -145,6 +146,31 @@ class CADService:
         return success
 
     ############################################
+
+    def move_object(
+        self, handle=None, displacement=None, block_names=None, scope="model_space"
+    ):
+        """Move an object by handle or move block references by effective name."""
+        if not self.controller.is_running() and not self.start_cad():
+            return False
+
+        result = self.controller.move_object(
+            handle, displacement, block_names=block_names, scope=scope
+        )
+        succeeded = result.get("success", False) if isinstance(result, dict) else result
+        if block_names is not None:
+            command = f"Move blocks {block_names} by {displacement} in {scope}"
+        else:
+            command = f"Move object {handle} by {displacement}"
+        self.drawing_state["last_command"] = command
+        self.drawing_state["last_result"] = "Success" if succeeded else "Failed"
+        return result
+
+    def list_objects(self, object_type=None, layer=None, block_name=None, scope="model_space"):
+        """List objects from the requested drawing space scope."""
+        if not self.controller.is_running() and not self.start_cad():
+            return None
+        return self.controller.list_objects(object_type, layer, block_name, scope)
 
     def draw_line(self, start_point, end_point, layer=None, color=None, lineweight=None):
         """Draw a line"""
@@ -684,6 +710,70 @@ async def main():
                 },
             ),
 
+            types.Tool(
+                name="move_object",
+                description="Move one CAD object by handle or move all block references matching effective block names",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "handle": {
+                            "type": "string",
+                            "description": "CAD handle of one object to move; provide this or block_names",
+                        },
+                        "block_names": {
+                            "type": "array",
+                            "description": "Effective block names to move; every matching block reference in scope is moved",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                        },
+                        "displacement": {
+                            "type": "array",
+                            "description": "Movement vector [dx, dy, dz]; dz defaults to 0 when omitted",
+                            "items": {"type": "number"},
+                            "minItems": 2,
+                            "maxItems": 3,
+                        },
+                        "scope": {
+                            "type": "string",
+                            "enum": ["model_space", "paper_space", "all_spaces"],
+                            "description": "Spaces searched when block_names is used; paper_space includes all non-model layouts",
+                        },
+                    },
+                    "required": ["displacement"],
+                    "oneOf": [
+                        {"required": ["handle"]},
+                        {"required": ["block_names"]},
+                    ],
+                },
+            ),
+
+            types.Tool(
+                name="list_objects",
+                description="List objects in model space, paper space, or both; block references report their effective block name",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "object_type": {
+                            "type": "string",
+                            "description": "Optional COM object name, such as Circle or AcDbCircle",
+                        },
+                        "layer": {
+                            "type": "string",
+                            "description": "Optional layer name",
+                        },
+                        "block_name": {
+                            "type": "string",
+                            "description": "Optional exact block name filter; dynamic blocks use EffectiveName",
+                        },
+                        "scope": {
+                            "type": "string",
+                            "enum": ["model_space", "paper_space", "all_spaces"],
+                            "description": "model_space (default) lists only model entities; paper_space lists all non-model layouts; all_spaces lists both. Block definition contents are never traversed.",
+                        },
+                    },
+                },
+            ),
+
             ###################################### addition
             types.Tool(
                 name="rename_blocks",
@@ -928,8 +1018,9 @@ async def main():
     ) -> list[types.TextContent | types.ImageContent | types.EmbeddedResource]:
         """Handle a tool execution request"""
         try:
-            if not arguments:
+            if not arguments and name != "list_objects":
                 raise ValueError("Missing parameters")
+            arguments = arguments or {}
 
             if name == "draw_line":
                 start_point = arguments.get("start_point")
@@ -949,6 +1040,50 @@ async def main():
                 
                 result = cad_service.draw_line(start_point, end_point, layer, color, lineweight)
                 return [types.TextContent(type="text", text=str(result))]
+
+            elif name == "move_object":
+                handle = arguments.get("handle")
+                block_names = arguments.get("block_names")
+                displacement = arguments.get("displacement")
+                scope = arguments.get("scope", "model_space")
+                if bool(handle) == bool(block_names):
+                    raise ValueError("Provide exactly one of handle or block_names")
+                if not isinstance(displacement, (list, tuple)) or len(displacement) not in (2, 3):
+                    raise ValueError("Displacement must contain two or three coordinates")
+                if scope not in ("model_space", "paper_space", "all_spaces"):
+                    raise ValueError("scope must be model_space, paper_space, or all_spaces")
+                if block_names is not None and (
+                    not isinstance(block_names, (list, tuple))
+                    or not block_names
+                    or any(not isinstance(block_name, str) or not block_name.strip() for block_name in block_names)
+                ):
+                    raise ValueError("block_names must be a non-empty list of non-empty strings")
+
+                result = cad_service.move_object(
+                    handle=handle,
+                    displacement=displacement,
+                    block_names=block_names,
+                    scope=scope,
+                )
+                result_text = json.dumps(result) if isinstance(result, dict) else str(result)
+                return [types.TextContent(type="text", text=result_text)]
+
+            elif name == "list_objects":
+                scope = arguments.get("scope", "model_space")
+                if scope not in ("model_space", "paper_space", "all_spaces"):
+                    raise ValueError("scope must be model_space, paper_space, or all_spaces")
+                objects = cad_service.list_objects(
+                    object_type=arguments.get("object_type"),
+                    layer=arguments.get("layer"),
+                    block_name=arguments.get("block_name"),
+                    scope=scope,
+                )
+                if objects is None:
+                    raise RuntimeError("Could not read objects from the active CAD drawing")
+                return [types.TextContent(
+                    type="text",
+                    text=json.dumps({"scope": scope, "count": len(objects), "objects": objects}),
+                )]
 
             elif name == "draw_circle":
                 center = arguments.get("center")

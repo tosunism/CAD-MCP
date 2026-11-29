@@ -18,6 +18,8 @@ CAD-MCP is an innovative CAD control service that allows controlling CAD softwar
   - Text addition
   - Pattern filling
   - Dimension annotation
+- **Object Editing**: Move an object by handle or move block references in batches by effective block name
+- **Object Listing**: List model-space or paper-space objects with optional type, layer, or effective block-name filters
 - **Layer Management**: Create and switch layers
 - **Drawing Save**: Save the current drawing as a DWG file
 
@@ -132,6 +134,8 @@ The server provides the following main API functions:
 - `draw_text`: Add text
 - `draw_hatch`: Draw a hatch pattern
 - `add_dimension`: Add linear dimension
+- `move_object`: Move by CAD handle or move block references matching `block_names`; batch moves default to model space and accept `scope` values `model_space`, `paper_space`, or `all_spaces`
+- `list_objects`: List object handles, COM object names, layers, effective `block_name`, space, and layout; `scope` defaults to `model_space` and can be `paper_space` or `all_spaces`. Block definition contents are not listed.
 - `save_drawing`: Save the drawing
 - `process_command`: Process natural language commands
 
