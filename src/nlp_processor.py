@@ -129,7 +129,8 @@ class NLPProcessor:
     def process_command(self, command: str) -> Dict[str, Any]:
         """处理自然语言命令并返回结果"""
         self.logger.info(f"处理命令: {command}")
-        
+        if "block" in command and any(k in command for k in ["rename", "change name"]):
+            return self._parse_rename_blocks(command)
         # 解析命令
         parsed_command = self.parse_command(command)
       
@@ -164,6 +165,13 @@ class NLPProcessor:
             return self._parse_draw_hatch(command)
         elif command_type == "save":
             return self._parse_save(command)
+
+        #################################### addition
+        elif command_type == "rename_blocks":
+            return self._parse_rename_blocks(command)
+        ####################################
+
+
         else:
             # 默认返回一个错误结果
             return {
@@ -199,11 +207,21 @@ class NLPProcessor:
         # 检查是否是创建图层命令
         if "图层" in command and any(action in command for action in ["创建", "新建", "添加"]):
             return "create_layer"
-        
+
+        ########################################## addition
+        if any(word in command for word in ["块", "block"]) and any(
+                keyword in command for keyword in ["重命名", "改名", "重新命名", "rename", "change name"]):
+            return "rename_blocks"
+        ##########################################
+
         # 检查是否是标注命令
         if "标注" in command:
             return "add_dimension"
-        
+        ########################################## addition
+        if "保存" in command:
+            return "save"
+        ##########################################
+
         if "保存" in command:
             return "save"
         
@@ -522,3 +540,27 @@ class NLPProcessor:
             "type": "save",
             "file_path": file_path
         }
+#################################################### addition
+
+    def _parse_rename_blocks(self, command: str) -> dict:
+        """Extract parameters for renaming blocks"""
+        import re
+
+        prefix_match = re.search(r"prefix\s+(\w+)", command)
+        prefix = prefix_match.group(1) if prefix_match else "Block"
+
+        layer_match = re.search(r"layer\s+(\w+)", command)
+        block_layer = layer_match.group(1) if layer_match else None
+
+        name_prefix_match = re.search(r"block name prefix\s+(\w+)", command)
+        name_prefix = name_prefix_match.group(1) if name_prefix_match else None
+
+        return {
+            "type": "rename_blocks",
+            "prefix": prefix,
+            "filter": {
+                "layer": block_layer,
+                "block_name_prefix": name_prefix
+            }
+        }
+#################################################

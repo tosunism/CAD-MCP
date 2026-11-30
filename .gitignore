@@ -1,0 +1,6 @@
+.venv/
+.venv_*/
+.idea/
+__pycache__/
+*.py[cod]
+*.log

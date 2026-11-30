@@ -111,7 +111,41 @@ class CADService:
     def start_cad(self):
         """启动CAD"""
         return self.controller.start_cad()
-    
+
+    ############################################ addition
+
+    def rename_all_blocks(self, prefix: str = "Pen") -> List[str]:
+        """Rename all user-defined blocks in the drawing to Pen-1, Pen-2, ..."""
+        if not self.controller.is_running():
+            self.start_cad()
+
+        renamed = []
+        index = 1
+        for block in self.controller.doc.Blocks:
+            name = block.Name
+            if name.startswith("*"):  # Skip system blocks like *Model_Space
+                continue
+            new_name = f"{prefix}-{index}"
+            if name.lower() != new_name.lower():
+                success = self.controller.rename_block(name, new_name)
+                if success:
+                    renamed.append((name, new_name))
+                    index += 1
+        return renamed
+
+
+    def rename_block(self, old_name: str, new_name: str):
+        """Rename a block definition from old_name to new_name"""
+        if not self.controller.is_running():
+            self.start_cad()
+
+        success = self.controller.rename_block(old_name, new_name)
+        self.drawing_state["last_command"] = f"Rename block '{old_name}' to '{new_name}'"
+        self.drawing_state["last_result"] = "Success" if success else "Failed"
+        return success
+
+    ############################################
+
     def draw_line(self, start_point, end_point, layer=None, color=None, lineweight=None):
         """绘制直线"""
         if not self.controller.is_running():
@@ -387,6 +421,23 @@ class CADService:
                     "entity_id": result.Handle if result else None
                 }
 
+            ####################################################### addition
+            elif command_type == "rename_blocks":
+                prefix = parsed_command.get("prefix", "Block")
+                filter_layer = parsed_command.get("filter", {}).get("layer")
+                filter_block_name_prefix = parsed_command.get("filter", {}).get("block_name_prefix")
+
+                success = self.controller.rename_blocks(
+                    prefix=prefix,
+                    filter_layer=filter_layer,
+                    filter_block_name_prefix=filter_block_name_prefix
+                )
+                return {
+                    "success": success,
+                    "message": f"Blocks renamed with prefix '{prefix}'"
+                }
+            ########################################################
+
             elif command_type == "draw_circle":
                 center = parsed_command.get("center")
                 radius = parsed_command.get("radius")
@@ -632,6 +683,29 @@ async def main():
                     "required": ["start_point", "end_point"],
                 },
             ),
+
+            ###################################### addition
+            types.Tool(
+                name="rename_blocks",
+                description="Rename blocks with a prefix, optionally filtered by layer or block name prefix",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "prefix": {"type": "string", "description": "Prefix for new block names"},
+                        "filter": {
+                            "type": "object",
+                            "properties": {
+                                "layer": {"type": "string",
+                                          "description": "Only rename blocks containing entities on this layer"},
+                                "block_name_prefix": {"type": "string",
+                                                      "description": "Only rename blocks starting with this name prefix"}
+                            }
+                        }
+                    },
+                    "required": ["prefix"]
+                }
+            ),
+            ######################################
 
             types.Tool(
                 name="draw_circle",

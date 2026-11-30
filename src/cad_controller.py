@@ -36,7 +36,7 @@ class CADController:
         # 有效的线宽值列表
         self.valid_lineweights = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211]
         logger.info("CAD控制器已初始化")
-    
+
     def start_cad(self) -> bool:
         """启动CAD并创建或打开一个文档"""
         try:
@@ -220,7 +220,40 @@ class CADController:
         else:
             logger.warning(f"线宽值 {lineweight} 无效，将使用默认值 0")
             return 0
-    
+
+    ################################################
+    def rename_blocks(self, prefix="Block", filter_layer=None, filter_block_name_prefix=None):
+        """Rename blocks by given prefix, with optional filters"""
+        try:
+            block_table = self.doc.Blocks
+            count = 1
+
+            for block in block_table:
+                if block.IsLayout or block.Name.startswith("*"):
+                    continue
+
+                # Filter by block name prefix if specified
+                if filter_block_name_prefix and not block.Name.startswith(filter_block_name_prefix):
+                    continue
+
+                # Filter by layer if specified (check all entities in block)
+                if filter_layer:
+                    has_layer = any(entity.Layer == filter_layer for entity in block)
+                    if not has_layer:
+                        continue
+
+                new_name = f"{prefix}-{count}"
+                self.doc.Blocks.Item(block.Name).Name = new_name
+                count += 1
+
+            self.refresh_view()
+            return True
+
+        except Exception as e:
+            logger.error(f"Error renaming blocks: {e}")
+            return False
+    ################################################
+
     def draw_line(self, start_point: Tuple[float, float, float], 
                  end_point: Tuple[float, float, float], layer: str = None, color: int = None, lineweight=None) -> bool:
         """绘制直线"""
