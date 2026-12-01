@@ -11,6 +11,9 @@ config_path = os.path.join(os.path.dirname(__file__), 'config.json')
 with open(config_path, 'r', encoding='utf-8') as f:
     config = json.load(f)
 
+# Custom additions (block renaming command parsing)
+from cad_extensions import parse_extension_command
+
 logger = logging.getLogger('nlp_processor')
 
 class NLPProcessor:
@@ -109,8 +112,9 @@ class NLPProcessor:
     def process_command(self, command: str) -> Dict[str, Any]:
         """Process a natural language command and return the result."""
         self.logger.info(f"Processing command: {command}")
-        if "block" in command and any(k in command for k in ["rename", "change name"]):
-            return self._parse_rename_blocks(command)
+        extension_command = parse_extension_command(command)
+        if extension_command is not None:
+            return extension_command
         # Parse the command.
         parsed_command = self.parse_command(command)
       
@@ -145,12 +149,6 @@ class NLPProcessor:
             return self._parse_draw_hatch(command)
         elif command_type == "save":
             return self._parse_save(command)
-
-        #################################### addition
-        elif command_type == "rename_blocks":
-            return self._parse_rename_blocks(command)
-        ####################################
-
 
         else:
             # Return an error when the command type is unknown.
@@ -188,20 +186,9 @@ class NLPProcessor:
         if "layer" in command and any(action in command for action in ["create", "add", "make"]):
             return "create_layer"
 
-        ########################################## addition
-        if "block" in command and any(
-                keyword in command for keyword in ["rename", "change name"]):
-            return "rename_blocks"
-        ##########################################
-
         # Check for dimension commands.
         if "dimension" in command:
             return "add_dimension"
-        ########################################## addition
-        if "save" in command:
-            return "save"
-        ##########################################
-
         if "save" in command:
             return "save"
         
@@ -519,27 +506,3 @@ class NLPProcessor:
             "type": "save",
             "file_path": file_path
         }
-#################################################### addition
-
-    def _parse_rename_blocks(self, command: str) -> dict:
-        """Extract parameters for renaming blocks"""
-        import re
-
-        prefix_match = re.search(r"prefix\s+(\w+)", command)
-        prefix = prefix_match.group(1) if prefix_match else "Block"
-
-        layer_match = re.search(r"layer\s+(\w+)", command)
-        block_layer = layer_match.group(1) if layer_match else None
-
-        name_prefix_match = re.search(r"block name prefix\s+(\w+)", command)
-        name_prefix = name_prefix_match.group(1) if name_prefix_match else None
-
-        return {
-            "type": "rename_blocks",
-            "prefix": prefix,
-            "filter": {
-                "layer": block_layer,
-                "block_name_prefix": name_prefix
-            }
-        }
-#################################################
