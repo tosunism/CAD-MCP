@@ -64,44 +64,57 @@ def parse_rename_blocks(command: str) -> Dict[str, Any]:
 # MCP tool schemas
 # ---------------------------------------------------------------------------
 
+def _transform_tool_spec(verb: str, past: str, description: str) -> Dict[str, Any]:
+    """Schema shared by move_object and copy_object."""
+    return {
+        "name": f"{verb}_object",
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handle": {
+                    "type": "string",
+                    "description": f"CAD handle of one object to {verb}; provide this or block_names",
+                },
+                "block_names": {
+                    "type": "array",
+                    "description": f"Effective block names to {verb}; every matching block reference in scope is {past}",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                },
+                "displacement": {
+                    "type": "array",
+                    "description": "Displacement vector [dx, dy, dz]; dz defaults to 0 when omitted",
+                    "items": {"type": "number"},
+                    "minItems": 2,
+                    "maxItems": 3,
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": list(VALID_SCOPES),
+                    "description": "Spaces searched when block_names is used; paper_space includes all non-model layouts",
+                },
+            },
+            "required": ["displacement"],
+            "oneOf": [
+                {"required": ["handle"]},
+                {"required": ["block_names"]},
+            ],
+        },
+    }
+
+
 def _tool_specs() -> List[Dict[str, Any]]:
     return [
-        {
-            "name": "move_object",
-            "description": "Move one CAD object by handle or move all block references matching effective block names",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "handle": {
-                        "type": "string",
-                        "description": "CAD handle of one object to move; provide this or block_names",
-                    },
-                    "block_names": {
-                        "type": "array",
-                        "description": "Effective block names to move; every matching block reference in scope is moved",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                    },
-                    "displacement": {
-                        "type": "array",
-                        "description": "Movement vector [dx, dy, dz]; dz defaults to 0 when omitted",
-                        "items": {"type": "number"},
-                        "minItems": 2,
-                        "maxItems": 3,
-                    },
-                    "scope": {
-                        "type": "string",
-                        "enum": list(VALID_SCOPES),
-                        "description": "Spaces searched when block_names is used; paper_space includes all non-model layouts",
-                    },
-                },
-                "required": ["displacement"],
-                "oneOf": [
-                    {"required": ["handle"]},
-                    {"required": ["block_names"]},
-                ],
-            },
-        },
+        _transform_tool_spec(
+            "move", "moved",
+            "Move one CAD object by handle or move all block references matching effective block names",
+        ),
+        _transform_tool_spec(
+            "copy", "copied",
+            "Copy one CAD object by handle or copy all block references matching effective block names; "
+            "each copy is placed at the original position plus displacement and the new handles are returned",
+        ),
         {
             "name": "list_objects",
             "description": "List objects in model space, paper space, or both; block references report their effective block name",
@@ -193,7 +206,7 @@ class CADExtensions:
         """Run an extension tool and return the text for the MCP response."""
         arguments = arguments or {}
 
-        if name == "move_object":
+        if name in ("move_object", "copy_object"):
             handle = arguments.get("handle")
             block_names = arguments.get("block_names")
             displacement = arguments.get("displacement")
@@ -211,7 +224,8 @@ class CADExtensions:
             ):
                 raise ValueError("block_names must be a non-empty list of non-empty strings")
 
-            result = self.move_object(
+            operation = self.move_object if name == "move_object" else self.copy_object
+            result = operation(
                 handle=handle, displacement=displacement, block_names=block_names, scope=scope
             )
             return json.dumps(result) if isinstance(result, dict) else str(result)
@@ -297,6 +311,27 @@ class CADExtensions:
             command = f"Move blocks {block_names} by {displacement} in {scope}"
         else:
             command = f"Move object {handle} by {displacement}"
+        self.drawing_state["last_command"] = command
+        self.drawing_state["last_result"] = "Success" if succeeded else "Failed"
+        return result
+
+    def copy_object(
+        self,
+        handle: Optional[str] = None,
+        displacement: Optional[Tuple[float, ...]] = None,
+        block_names: Optional[List[str]] = None,
+        scope: str = "model_space",
+    ) -> Union[bool, Dict[str, Any]]:
+        """Copy an object by handle or copy block references by effective name."""
+        if not self.controller.is_running() and not self.ensure_running():
+            return False
+
+        result = self._copy_object(handle, displacement, block_names=block_names, scope=scope)
+        succeeded = result.get("success", False) if isinstance(result, dict) else result
+        if block_names is not None:
+            command = f"Copy blocks {block_names} by {displacement} in {scope}"
+        else:
+            command = f"Copy object {handle} by {displacement}"
         self.drawing_state["last_command"] = command
         self.drawing_state["last_result"] = "Success" if succeeded else "Failed"
         return result
@@ -431,20 +466,7 @@ class CADExtensions:
 
             if handle:
                 raise ValueError("Provide either handle or block_names, not both")
-            if not isinstance(block_names, (list, tuple)) or not block_names:
-                raise ValueError("block_names must be a non-empty list of names")
-            requested_names = []
-            for name in block_names:
-                if not isinstance(name, str) or not name.strip():
-                    raise ValueError("Each block name must be a non-empty string")
-                requested_names.append(name.strip())
-
-            requested_by_key = {name.casefold(): name for name in requested_names}
-            matches = []
-            for entity, _space, _layout in self._space_entities(scope):
-                effective_name = self._effective_block_name(entity)
-                if effective_name and effective_name.casefold() in requested_by_key:
-                    matches.append((entity, effective_name))
+            matches, missing_names = self._match_block_references(block_names, scope)
 
             moved = 0
             failed_handles = []
@@ -462,11 +484,6 @@ class CADExtensions:
             if moved:
                 self.controller.refresh_view()
 
-            matched_names = {name.casefold() for _entity, name in matches}
-            missing_names = [
-                name for key, name in requested_by_key.items()
-                if key not in matched_names
-            ]
             result = {
                 "success": bool(matches) and moved == len(matches) and not missing_names,
                 "matched": len(matches),
@@ -479,6 +496,98 @@ class CADExtensions:
             return result
         except Exception as e:
             logger.error(f"Error moving CAD object(s): {str(e)}")
+            return False
+
+    def _match_block_references(self, block_names: List[str], scope: str):
+        """Return ([(entity, effective_name)], missing_names) for block references in scope."""
+        if not isinstance(block_names, (list, tuple)) or not block_names:
+            raise ValueError("block_names must be a non-empty list of names")
+        requested_names = []
+        for name in block_names:
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Each block name must be a non-empty string")
+            requested_names.append(name.strip())
+
+        requested_by_key = {name.casefold(): name for name in requested_names}
+        matches = []
+        for entity, _space, _layout in self._space_entities(scope):
+            effective_name = self._effective_block_name(entity)
+            if effective_name and effective_name.casefold() in requested_by_key:
+                matches.append((entity, effective_name))
+
+        matched_names = {name.casefold() for _entity, name in matches}
+        missing_names = [
+            name for key, name in requested_by_key.items()
+            if key not in matched_names
+        ]
+        return matches, missing_names
+
+    @staticmethod
+    def _copy_entity(entity, base_point, target_point) -> str:
+        """Copy an entity, move the copy by the displacement and return its handle."""
+        copied = entity.Copy()
+        try:
+            copied.Move(base_point, target_point)
+        except Exception:
+            # Do not leave a stray copy on top of the original.
+            try:
+                copied.Delete()
+            except Exception:
+                pass
+            raise
+        return str(copied.Handle)
+
+    def _copy_object(
+        self,
+        handle: Optional[str],
+        displacement: Optional[Tuple[float, ...]],
+        block_names: Optional[List[str]] = None,
+        scope: str = "model_space",
+    ) -> Union[bool, Dict[str, Any]]:
+        try:
+            vector, base_point, target_point = self._movement_points(displacement)
+
+            if block_names is None:
+                if not isinstance(handle, str) or not handle.strip():
+                    raise ValueError("A non-empty object handle is required")
+                entity = self.controller.doc.HandleToObject(handle.strip())
+                new_handle = self._copy_entity(entity, base_point, target_point)
+                self.controller.refresh_view()
+                logger.info(f"Copied CAD object {handle} by {vector} as {new_handle}")
+                return {"success": True, "source_handle": handle.strip(), "new_handle": new_handle}
+
+            if handle:
+                raise ValueError("Provide either handle or block_names, not both")
+            matches, missing_names = self._match_block_references(block_names, scope)
+
+            new_handles = []
+            failed_handles = []
+            for entity, _effective_name in matches:
+                try:
+                    new_handles.append(self._copy_entity(entity, base_point, target_point))
+                except Exception as copy_error:
+                    try:
+                        failed_handles.append(str(entity.Handle))
+                    except Exception:
+                        failed_handles.append("unknown")
+                    logger.error(f"Could not copy block reference: {copy_error}")
+
+            if new_handles:
+                self.controller.refresh_view()
+
+            result = {
+                "success": bool(matches) and len(new_handles) == len(matches) and not missing_names,
+                "matched": len(matches),
+                "copied": len(new_handles),
+                "new_handles": new_handles,
+                "failed_handles": failed_handles,
+                "missing_block_names": missing_names,
+                "scope": str(scope or "model_space").strip().casefold(),
+            }
+            logger.info(f"Copied {len(new_handles)} of {len(matches)} matching block references by {vector}")
+            return result
+        except Exception as e:
+            logger.error(f"Error copying CAD object(s): {str(e)}")
             return False
 
     def _list_objects(

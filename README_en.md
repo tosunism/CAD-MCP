@@ -135,6 +135,7 @@ The server provides the following main API functions:
 - `draw_hatch`: Draw a hatch pattern
 - `add_dimension`: Add linear dimension
 - `move_object`: Move by CAD handle or move block references matching `block_names`; batch moves default to model space and accept `scope` values `model_space`, `paper_space`, or `all_spaces`
+- `copy_object`: Same arguments as `move_object`; copies the object(s) offset by `displacement` and returns the new handles
 - `list_objects`: List object handles, COM object names, layers, effective `block_name`, space, and layout; `scope` defaults to `model_space` and can be `paper_space` or `all_spaces`. Block definition contents are not listed.
 - `save_drawing`: Save the drawing
 - `process_command`: Process natural language commands

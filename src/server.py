@@ -69,6 +69,7 @@ This server provides the following basic drawing tools:
 "save_drawing": Save the current drawing
 "add_dimension": Add a linear dimension in CAD
 "move_object": Move a CAD object by handle or move block references by effective block name
+"copy_object": Copy a CAD object by handle or copy block references by effective block name, offset by a displacement
 "list_objects": List objects in model space, paper space, or both, optionally filtered by type, layer, or block name
 "process_command": Process a natural language command and convert it to a CAD operation
 
