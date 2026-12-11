@@ -21,6 +21,7 @@ from cad_controller import CADController
 
 # Custom additions (filtered selection, block filtering/renaming, move tool)
 from cad_extensions import CADExtensions
+from nested_blocks import NestedBlockTools
 
 
 # Configure UTF-8 encoding for Windows
@@ -71,6 +72,8 @@ This server provides the following basic drawing tools:
 "move_object": Move a CAD object by handle or move block references by effective block name
 "copy_object": Copy a CAD object by handle or copy block references by effective block name, offset by a displacement
 "list_objects": List objects in model space, paper space, or both, optionally filtered by type, layer, or block name
+"list_block_contents": List block references nested inside a block definition (recursive), with their transforms
+"move_nested_block": Move block references nested inside a block definition by EffectiveName, applying the displacement in the parent block's local coordinates (or WCS as seen on a given parent instance)
 "process_command": Process a natural language command and convert it to a CAD operation
 
 </cad-mcp>
@@ -112,6 +115,7 @@ class CADService:
             "last_result": ""
         }
         self.extensions = CADExtensions(self.controller, self.start_cad, self.drawing_state)
+        self.nested_blocks = NestedBlockTools(self.controller, self.start_cad, self.drawing_state)
         logger.info("CAD service initialized")
     
     def start_cad(self):
@@ -579,6 +583,7 @@ async def main():
     config = Config()
     cad_service = CADService()
     extensions = cad_service.extensions
+    nested_blocks = cad_service.nested_blocks
     server = Server(config.server_name)
 
     # Register handlers
@@ -856,7 +861,7 @@ async def main():
                     "required": ["command"],
                 },
             ),
-        ] + extensions.tool_definitions()
+        ] + extensions.tool_definitions() + nested_blocks.tool_definitions()
 
     @server.call_tool()
     async def handle_call_tool(
@@ -866,6 +871,8 @@ async def main():
         try:
             if extensions.handles_tool(name):
                 return [types.TextContent(type="text", text=extensions.call_tool(name, arguments))]
+            if nested_blocks.handles_tool(name):
+                return [types.TextContent(type="text", text=nested_blocks.call_tool(name, arguments))]
 
             if not arguments:
                 raise ValueError("Missing parameters")
