@@ -390,6 +390,425 @@ class CADController:
             logger.error(f"Error moving CAD object(s): {str(e)}")
             return False
 
+    @staticmethod
+    def _normalize_object_type(value: str) -> str:
+        """Normalize COM object names for case- and prefix-insensitive filtering."""
+        normalized = str(value).strip().casefold()
+        if normalized.startswith("acdb"):
+            normalized = normalized[4:]
+        return normalized.replace("_", "").replace(" ", "")
+
+    @staticmethod
+    def _round_float(value: Any, digits: int = 6) -> float:
+        return round(float(value), digits)
+
+    @classmethod
+    def _round_vector(cls, values: Any, digits: int = 6) -> List[float]:
+        return [cls._round_float(v, digits) for v in values]
+
+    @staticmethod
+    def _chunk_points(flat_coords: Any, stride: int, z_value: Optional[float] = None, digits: int = 6) -> List[List[float]]:
+        """Group a flat COM coordinate array into [x, y, z] points."""
+        coords = [float(v) for v in flat_coords]
+        points: List[List[float]] = []
+        for idx in range(0, len(coords) - stride + 1, stride):
+            x = round(coords[idx], digits)
+            y = round(coords[idx + 1], digits)
+            if stride >= 3:
+                z = round(coords[idx + 2], digits)
+            else:
+                z = round(float(z_value or 0.0), digits)
+            points.append([x, y, z])
+        return points
+
+    @staticmethod
+    def _is_default_normal(normal: Any) -> bool:
+        try:
+            nx, ny, nz = (float(normal[0]), float(normal[1]), float(normal[2]))
+            return abs(nx) < 1e-9 and abs(ny) < 1e-9 and abs(nz - 1.0) < 1e-9
+        except Exception:
+            return True
+
+    @classmethod
+    def _get_bounding_box(cls, entity: Any) -> Optional[Dict[str, List[float]]]:
+        try:
+            min_pt, max_pt = entity.GetBoundingBox()
+            return {
+                "min": cls._round_vector(min_pt),
+                "max": cls._round_vector(max_pt),
+            }
+        except Exception:
+            return None
+
+    def _get_block_definition(self, block_name: str):
+        """Fetch a block definition by exact name, falling back to case-insensitive lookup."""
+        try:
+            return self.doc.Blocks.Item(block_name)
+        except Exception:
+            target = block_name.casefold()
+            for block in self.doc.Blocks:
+                try:
+                    if str(block.Name).casefold() == target:
+                        return block
+                except Exception:
+                    continue
+        raise ValueError(f"Block definition '{block_name}' not found")
+
+    def _extract_entity_geometry(
+        self, entity: Any, class_name: str, _include_loops: bool = True
+    ) -> Dict[str, Any]:
+        """Extract geometry dictionary from a CAD COM entity."""
+        normalized = self._normalize_object_type(class_name)
+
+        def safe_get(target: Dict[str, Any], key: str, getter, transform=None) -> None:
+            try:
+                value = getter()
+                target[key] = transform(value) if transform is not None else value
+            except Exception:
+                pass
+
+        def add_non_default_normal(target: Dict[str, Any]) -> None:
+            try:
+                normal = entity.Normal
+                if not self._is_default_normal(normal):
+                    target["normal"] = self._round_vector(normal, 9)
+            except Exception:
+                pass
+
+        if normalized == "line":
+            geom: Dict[str, Any] = {"type": "line"}
+            safe_get(geom, "start_point", lambda: entity.StartPoint, self._round_vector)
+            safe_get(geom, "end_point", lambda: entity.EndPoint, self._round_vector)
+            safe_get(geom, "length", lambda: entity.Length, self._round_float)
+            return geom
+
+        if normalized in ("polyline", "lwpolyline"):
+            geom = {"type": "polyline"}
+            elevation = 0.0
+            try:
+                elevation = float(entity.Elevation)
+            except Exception:
+                pass
+            geom["elevation"] = self._round_float(elevation)
+            try:
+                vertices = self._chunk_points(entity.Coordinates, 2, z_value=elevation)
+                geom["vertices"] = vertices
+                bulges = []
+                for idx in range(len(vertices)):
+                    try:
+                        bulges.append(self._round_float(entity.GetBulge(idx), 9))
+                    except Exception:
+                        bulges.append(0.0)
+                if any(abs(b) > 1e-9 for b in bulges):
+                    geom["bulges"] = bulges
+            except Exception as e:
+                geom["geometry_error"] = str(e)
+            safe_get(geom, "closed", lambda: bool(entity.Closed))
+            try:
+                width = float(entity.ConstantWidth)
+                if abs(width) > 1e-9:
+                    geom["constant_width"] = self._round_float(width)
+            except Exception:
+                pass
+            safe_get(geom, "length", lambda: entity.Length, self._round_float)
+            safe_get(geom, "area", lambda: entity.Area, self._round_float)
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "2dpolyline":
+            geom = {"type": "2d_polyline"}
+            safe_get(geom, "elevation", lambda: entity.Elevation, self._round_float)
+            try:
+                vertices = self._chunk_points(entity.Coordinates, 3)
+                geom["vertices"] = vertices
+                bulges = []
+                for idx in range(len(vertices)):
+                    try:
+                        bulges.append(self._round_float(entity.GetBulge(idx), 9))
+                    except Exception:
+                        bulges.append(0.0)
+                if any(abs(b) > 1e-9 for b in bulges):
+                    geom["bulges"] = bulges
+            except Exception as e:
+                geom["geometry_error"] = str(e)
+            safe_get(geom, "closed", lambda: bool(entity.Closed))
+            safe_get(geom, "length", lambda: entity.Length, self._round_float)
+            safe_get(geom, "area", lambda: entity.Area, self._round_float)
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "3dpolyline":
+            geom = {"type": "3d_polyline"}
+            try:
+                geom["vertices"] = self._chunk_points(entity.Coordinates, 3)
+            except Exception as e:
+                geom["geometry_error"] = str(e)
+            safe_get(geom, "closed", lambda: bool(entity.Closed))
+            safe_get(geom, "length", lambda: entity.Length, self._round_float)
+            return geom
+
+        if normalized == "arc":
+            geom = {"type": "arc"}
+            safe_get(geom, "center", lambda: entity.Center, self._round_vector)
+            safe_get(geom, "radius", lambda: entity.Radius, self._round_float)
+            safe_get(geom, "start_angle", lambda: entity.StartAngle, lambda v: self._round_float(v, 9))
+            safe_get(geom, "end_angle", lambda: entity.EndAngle, lambda v: self._round_float(v, 9))
+            safe_get(geom, "total_angle", lambda: entity.TotalAngle, lambda v: self._round_float(v, 9))
+            safe_get(geom, "start_point", lambda: entity.StartPoint, self._round_vector)
+            safe_get(geom, "end_point", lambda: entity.EndPoint, self._round_vector)
+            safe_get(geom, "arc_length", lambda: entity.ArcLength, self._round_float)
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "circle":
+            geom = {"type": "circle"}
+            safe_get(geom, "center", lambda: entity.Center, self._round_vector)
+            safe_get(geom, "radius", lambda: entity.Radius, self._round_float)
+            safe_get(geom, "circumference", lambda: entity.Circumference, self._round_float)
+            safe_get(geom, "area", lambda: entity.Area, self._round_float)
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "ellipse":
+            geom = {"type": "ellipse"}
+            safe_get(geom, "center", lambda: entity.Center, self._round_vector)
+            safe_get(geom, "major_axis", lambda: entity.MajorAxis, self._round_vector)
+            safe_get(geom, "minor_axis", lambda: entity.MinorAxis, self._round_vector)
+            safe_get(geom, "major_radius", lambda: entity.MajorRadius, self._round_float)
+            safe_get(geom, "minor_radius", lambda: entity.MinorRadius, self._round_float)
+            safe_get(geom, "radius_ratio", lambda: entity.RadiusRatio, lambda v: self._round_float(v, 9))
+            safe_get(geom, "start_angle", lambda: entity.StartAngle, lambda v: self._round_float(v, 9))
+            safe_get(geom, "end_angle", lambda: entity.EndAngle, lambda v: self._round_float(v, 9))
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "hatch":
+            geom = {"type": "hatch"}
+            safe_get(geom, "pattern_name", lambda: str(entity.PatternName))
+            safe_get(geom, "pattern_scale", lambda: entity.PatternScale, self._round_float)
+            safe_get(geom, "pattern_angle", lambda: entity.PatternAngle, lambda v: self._round_float(v, 9))
+            safe_get(geom, "associative", lambda: bool(entity.AssociativeHatch))
+            safe_get(geom, "elevation", lambda: entity.Elevation, self._round_float)
+            safe_get(geom, "area", lambda: entity.Area, self._round_float)
+            loop_count = None
+            try:
+                loop_count = int(entity.NumberOfLoops)
+                geom["number_of_loops"] = loop_count
+            except Exception:
+                pass
+            bbox = self._get_bounding_box(entity)
+            if bbox is not None:
+                geom["bounding_box"] = bbox
+            if _include_loops and loop_count:
+                loops = []
+                for loop_idx in range(loop_count):
+                    try:
+                        loop_objs = entity.GetLoopAt(loop_idx)
+                    except Exception:
+                        break
+                    if not loop_objs:
+                        continue
+                    if not isinstance(loop_objs, (list, tuple)):
+                        loop_objs = (loop_objs,)
+                    loop_entries = []
+                    for loop_entity in loop_objs:
+                        try:
+                            loop_class = str(loop_entity.ObjectName)
+                            loop_entry: Dict[str, Any] = {"object_name": loop_class}
+                            try:
+                                loop_entry["handle"] = str(loop_entity.Handle)
+                            except Exception:
+                                pass
+                            loop_entry["geometry"] = self._extract_entity_geometry(
+                                loop_entity, loop_class, _include_loops=False
+                            )
+                            loop_entries.append(loop_entry)
+                        except Exception:
+                            continue
+                    if loop_entries:
+                        loops.append(loop_entries)
+                if loops:
+                    geom["loops"] = loops
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "spline":
+            geom = {"type": "spline"}
+            safe_get(geom, "degree", lambda: int(entity.Degree))
+            safe_get(geom, "closed", lambda: bool(entity.Closed))
+            try:
+                ctrl_pts = self._chunk_points(entity.ControlPoints, 3)
+                if ctrl_pts:
+                    geom["control_points"] = ctrl_pts
+            except Exception:
+                pass
+            try:
+                fit_pts = self._chunk_points(entity.FitPoints, 3)
+                if fit_pts:
+                    geom["fit_points"] = fit_pts
+            except Exception:
+                pass
+            return geom
+
+        if normalized in ("text", "mtext"):
+            geom = {"type": normalized}
+            safe_get(geom, "text", lambda: str(entity.TextString))
+            safe_get(geom, "insertion_point", lambda: entity.InsertionPoint, self._round_vector)
+            safe_get(geom, "height", lambda: entity.Height, self._round_float)
+            safe_get(geom, "rotation", lambda: entity.Rotation, lambda v: self._round_float(v, 9))
+            if normalized == "mtext":
+                safe_get(geom, "width", lambda: entity.Width, self._round_float)
+            add_non_default_normal(geom)
+            return geom
+
+        if normalized == "point":
+            geom = {"type": "point"}
+            safe_get(geom, "coordinates", lambda: entity.Coordinates, self._round_vector)
+            return geom
+
+        if normalized in ("solid", "trace", "face", "3dface"):
+            geom = {"type": normalized}
+            try:
+                geom["vertices"] = self._chunk_points(entity.Coordinates, 3)
+            except Exception as e:
+                geom["geometry_error"] = str(e)
+            return geom
+
+        if "blockreference" in normalized or normalized.endswith("minsertblock"):
+            geom = {"type": "block_reference"}
+            effective_name = self._effective_block_name(entity, class_name)
+            geom["effective_name"] = effective_name
+            safe_get(geom, "name", lambda: str(entity.Name).strip() or None)
+            safe_get(geom, "insertion_point", lambda: entity.InsertionPoint, self._round_vector)
+            safe_get(geom, "rotation", lambda: entity.Rotation, lambda v: self._round_float(v, 9))
+            try:
+                geom["scale"] = [
+                    self._round_float(entity.XScaleFactor, 9),
+                    self._round_float(entity.YScaleFactor, 9),
+                    self._round_float(entity.ZScaleFactor, 9),
+                ]
+            except Exception:
+                pass
+            safe_get(geom, "normal", lambda: entity.Normal, lambda v: self._round_vector(v, 9))
+            return geom
+
+        if "dimension" in normalized:
+            geom = {"type": normalized}
+            safe_get(geom, "measurement", lambda: entity.Measurement, self._round_float)
+            try:
+                override = str(entity.TextOverride)
+                if override:
+                    geom["text_override"] = override
+            except Exception:
+                pass
+            safe_get(geom, "text_position", lambda: entity.TextPosition, self._round_vector)
+            bbox = self._get_bounding_box(entity)
+            if bbox is not None:
+                geom["bounding_box"] = bbox
+            return geom
+
+        geom = {"type": normalized}
+        bbox = self._get_bounding_box(entity)
+        if bbox is not None:
+            geom["bounding_box"] = bbox
+        return geom
+
+    def list_block_entities(
+        self,
+        block_name: str,
+        recursive: bool = False,
+        object_type: Optional[str] = None,
+        layer: Optional[str] = None,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """List all entities inside a block definition along with their geometry."""
+        if not self.is_running():
+            return None
+
+        if not isinstance(block_name, str) or not block_name.strip():
+            raise ValueError("A non-empty block_name is required")
+        block_name = block_name.strip()
+
+        max_depth = 32
+        normalized_type = self._normalize_object_type(object_type) if object_type else None
+        normalized_layer = layer.strip().casefold() if layer else None
+        polyline_types = {"polyline", "lwpolyline", "2dpolyline", "3dpolyline"}
+
+        # Validate that the root block definition exists before walking.
+        root_definition = self._get_block_definition(block_name)
+        root_name = str(root_definition.Name)
+        results: List[Dict[str, Any]] = []
+
+        def matches_type(class_name: str) -> bool:
+            if not normalized_type:
+                return True
+            entity_type = self._normalize_object_type(class_name)
+            if normalized_type == "polyline":
+                return entity_type in polyline_types
+            return entity_type == normalized_type
+
+        def walk(current_definition, current_name: str, path: List[str], stack: Tuple[str, ...]) -> None:
+            for entity in current_definition:
+                try:
+                    class_name = str(entity.ObjectName)
+                    entity_layer = str(entity.Layer)
+                    handle = str(entity.Handle)
+                except Exception as entity_err:
+                    logger.warning(f"Skipping unreadable entity in block '{current_name}': {entity_err}")
+                    continue
+
+                if matches_type(class_name) and (
+                    not normalized_layer or entity_layer.casefold() == normalized_layer
+                ):
+                    try:
+                        geometry = self._extract_entity_geometry(entity, class_name)
+                    except Exception as geom_err:
+                        geometry = {
+                            "type": self._normalize_object_type(class_name),
+                            "geometry_error": str(geom_err),
+                        }
+                    record: Dict[str, Any] = {
+                        "handle": handle,
+                        "object_name": class_name,
+                        "layer": entity_layer,
+                        "defined_in": current_name,
+                        "path": path,
+                        "geometry": geometry,
+                    }
+                    if geometry.get("type") == "block_reference":
+                        record["block_name"] = geometry.get("effective_name")
+                    results.append(record)
+
+                if recursive:
+                    norm_class = self._normalize_object_type(class_name)
+                    if "blockreference" in norm_class or norm_class.endswith("minsertblock"):
+                        try:
+                            child_def_name = str(entity.Name).strip()
+                        except Exception:
+                            child_def_name = ""
+                        if not child_def_name:
+                            continue
+                        next_stack = stack + (current_name,)
+                        if len(next_stack) >= max_depth or child_def_name.casefold() in {
+                            s.casefold() for s in next_stack
+                        }:
+                            logger.warning(
+                                f"Stopped descending at '{child_def_name}' (cycle or depth limit)"
+                            )
+                            continue
+                        try:
+                            child_definition = self._get_block_definition(child_def_name)
+                            child_actual_name = str(child_definition.Name)
+                        except Exception as lookup_err:
+                            logger.warning(
+                                f"Skipping nested block '{child_def_name}': {lookup_err}"
+                            )
+                            continue
+                        label = self._effective_block_name(entity, class_name) or child_actual_name
+                        walk(child_definition, child_actual_name, path + [label], next_stack)
+
+        walk(root_definition, root_name, [root_name], ())
+        return results
+
     def list_objects(
         self,
         object_type: Optional[str] = None,
@@ -401,14 +820,8 @@ class CADController:
         if not self.is_running():
             return None
 
-        def normalize_type(value: str) -> str:
-            value = str(value).strip().casefold()
-            if value.startswith("acdb"):
-                value = value[4:]
-            return value.replace("_", "").replace(" ", "")
-
         try:
-            normalized_type = normalize_type(object_type) if object_type else None
+            normalized_type = self._normalize_object_type(object_type) if object_type else None
             normalized_layer = layer.casefold() if layer else None
             normalized_block_name = block_name.strip().casefold() if block_name else None
             objects = []
@@ -417,7 +830,7 @@ class CADController:
                 class_name = str(entity.ObjectName)
                 entity_layer = str(entity.Layer)
                 effective_block_name = self._effective_block_name(entity, class_name)
-                if normalized_type and normalize_type(class_name) != normalized_type:
+                if normalized_type and self._normalize_object_type(class_name) != normalized_type:
                     continue
                 if normalized_layer and entity_layer.casefold() != normalized_layer:
                     continue

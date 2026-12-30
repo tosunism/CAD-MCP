@@ -136,6 +136,7 @@ The server provides the following main API functions:
 - `add_dimension`: Add linear dimension
 - `move_object`: Move by CAD handle or move block references matching `block_names`; batch moves default to model space and accept `scope` values `model_space`, `paper_space`, or `all_spaces`
 - `list_objects`: List object handles, COM object names, layers, effective `block_name`, space, and layout; `scope` defaults to `model_space` and can be `paper_space` or `all_spaces`. Block definition contents are not listed.
+- `list_block_entities`: List all entities inside a block definition with their geometry (lines, polylines, arcs, circles, ellipses, hatches, splines, text, points, solids/faces, dimensions, and nested block references), with optional `recursive`, `object_type`, and `layer` filters.
 - `save_drawing`: Save the drawing
 - `process_command`: Process natural language commands
 

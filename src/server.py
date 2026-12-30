@@ -67,6 +67,7 @@ This server provides the following basic drawing tools:
 "add_dimension": Add a linear dimension in CAD
 "move_object": Move a CAD object by handle or move block references by effective block name
 "list_objects": List objects in model space, paper space, or both, optionally filtered by type, layer, or block name
+"list_block_entities": List all entities inside a block definition with their geometry (lines, polylines, arcs, hatches, etc.)
 "process_command": Process a natural language command and convert it to a CAD operation
 
 </cad-mcp>
@@ -171,6 +172,17 @@ class CADService:
         if not self.controller.is_running() and not self.start_cad():
             return None
         return self.controller.list_objects(object_type, layer, block_name, scope)
+
+    def list_block_entities(self, block_name, recursive=False, object_type=None, layer=None):
+        """List all entities inside a block definition with their geometry."""
+        if not self.controller.is_running() and not self.start_cad():
+            return None
+        return self.controller.list_block_entities(
+            block_name=block_name,
+            recursive=recursive,
+            object_type=object_type,
+            layer=layer,
+        )
 
     def draw_line(self, start_point, end_point, layer=None, color=None, lineweight=None):
         """Draw a line"""
@@ -774,6 +786,39 @@ async def main():
                 },
             ),
 
+            types.Tool(
+                name="list_block_entities",
+                description=(
+                    "List all entities inside a block definition with their local-space geometry, "
+                    "including lines, polylines (with vertices and bulges), arcs (angles in radians), "
+                    "circles, ellipses, hatches (pattern, area, bounding box, and boundary loops when "
+                    "associative/readable), splines, text, points, solids/faces, dimensions, and nested "
+                    "block references."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "block_name": {
+                            "type": "string",
+                            "description": "Name of the block definition to inspect",
+                        },
+                        "recursive": {
+                            "type": "boolean",
+                            "description": "Also descend into nested block definitions (default false)",
+                        },
+                        "object_type": {
+                            "type": "string",
+                            "description": "Optional COM object name filter (e.g. Line, AcDbLine, Polyline, Arc, Hatch). 'Polyline' matches lightweight, 2D, and 3D polylines.",
+                        },
+                        "layer": {
+                            "type": "string",
+                            "description": "Optional exact layer name filter (case-insensitive)",
+                        },
+                    },
+                    "required": ["block_name"],
+                },
+            ),
+
             ###################################### addition
             types.Tool(
                 name="rename_blocks",
@@ -1083,6 +1128,38 @@ async def main():
                 return [types.TextContent(
                     type="text",
                     text=json.dumps({"scope": scope, "count": len(objects), "objects": objects}),
+                )]
+
+            elif name == "list_block_entities":
+                block_name = arguments.get("block_name")
+                if not isinstance(block_name, str) or not block_name.strip():
+                    raise ValueError("block_name must be a non-empty string")
+                recursive = arguments.get("recursive", False)
+                if not isinstance(recursive, bool):
+                    raise ValueError("recursive must be a boolean")
+                object_type = arguments.get("object_type")
+                if object_type is not None and not isinstance(object_type, str):
+                    raise ValueError("object_type must be a string")
+                layer = arguments.get("layer")
+                if layer is not None and not isinstance(layer, str):
+                    raise ValueError("layer must be a string")
+                block_name = block_name.strip()
+                entities = cad_service.list_block_entities(
+                    block_name=block_name,
+                    recursive=recursive,
+                    object_type=object_type,
+                    layer=layer,
+                )
+                if entities is None:
+                    raise RuntimeError("Could not read block entities from the active CAD drawing")
+                return [types.TextContent(
+                    type="text",
+                    text=json.dumps({
+                        "block": block_name,
+                        "recursive": recursive,
+                        "count": len(entities),
+                        "entities": entities,
+                    }),
                 )]
 
             elif name == "draw_circle":
