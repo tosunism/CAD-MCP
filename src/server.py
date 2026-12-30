@@ -73,6 +73,7 @@ This server provides the following basic drawing tools:
 "copy_object": Copy a CAD object by handle or copy block references by effective block name, offset by a displacement
 "list_objects": List objects in model space, paper space, or both, optionally filtered by type, layer, or block name
 "list_block_contents": List block references nested inside a block definition (recursive), with their transforms
+"list_block_entities": List all entities inside a block definition with their geometry (lines, polylines, arcs, hatches, etc.)
 "move_nested_block": Move block references nested inside a block definition by EffectiveName, applying the displacement in the parent block's local coordinates (or WCS as seen on a given parent instance)
 "process_command": Process a natural language command and convert it to a CAD operation
 
